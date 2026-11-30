@@ -271,18 +271,6 @@ class GcpInfrastructure(CloudInfraBase):
         )
 
     @cached_property
-    def _svc_cloudquotas(self):
-        return gcp.projects.Service(
-            self.get_pulumi_name('cloudquotas-service'),
-            service='cloudquotas.googleapis.com',
-            disable_on_destroy=False,
-            project=self.project_id,
-            opts=pulumi.resource.ResourceOptions(
-                depends_on=[self._svc_serviceusage],
-            ),
-        )
-
-    @cached_property
     def _pam_service_agent_binding(self):
         """
         Grant the PAM Service Agent role to the PAM service agent.
@@ -300,6 +288,18 @@ class GcpInfrastructure(CloudInfraBase):
             member=f'serviceAccount:service-org-{self.organization.org_id}@gcp-sa-pam.iam.gserviceaccount.com',
             opts=pulumi.resource.ResourceOptions(
                 depends_on=[self._svc_pam],
+            ),
+        )
+
+    @cached_property
+    def _svc_cloudquotas(self):
+        return gcp.projects.Service(
+            self.get_pulumi_name('cloudquotas-service'),
+            service='cloudquotas.googleapis.com',
+            disable_on_destroy=False,
+            project=self.project_id,
+            opts=pulumi.resource.ResourceOptions(
+                depends_on=[self._svc_serviceusage],
             ),
         )
 
