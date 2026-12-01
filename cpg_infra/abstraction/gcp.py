@@ -1008,6 +1008,7 @@ class GcpInfrastructure(CloudInfraBase):
         quota_id: str,
         preferred_value: str,
         dimensions: dict[str, str],
+        contact_email: str | None = None,
     ) -> gcp.cloudquota.SQuotaPreference:
         """Create a GCP Cloud Quotas preference in this dataset's project."""
         return gcp.cloudquota.SQuotaPreference(
@@ -1016,6 +1017,7 @@ class GcpInfrastructure(CloudInfraBase):
             service=service,
             quota_id=quota_id,
             dimensions=dimensions,
+            contact_email=contact_email,
             quota_config=gcp.cloudquota.SQuotaPreferenceQuotaConfigArgs(
                 preferred_value=preferred_value,
             ),

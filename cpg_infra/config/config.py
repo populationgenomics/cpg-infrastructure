@@ -194,6 +194,10 @@ class CPGInfrastructureConfig(ConfigModel):
         # Creating groups without an initial member requires extra access permissions
         # so allow this to be turned off to make dev deploys possible
         create_empty_groups: bool = True
+        # Default contact email attached to Cloud Quotas preference requests.
+        # GCP requires it on any quota-increase request. Override per-dataset via
+        # CPGDatasetConfig.quota_contact_email.
+        quota_contact_email: str | None = None
 
     class Hail(ConfigModel):
         class GCP(ConfigModel):
@@ -685,6 +689,10 @@ class CPGDatasetConfig(ConfigModel):
     # (dataset_seqera_infrastructure.SEQERA_DEFAULT_PREEMPTIBLE_LOCAL_SSD_GB).
     # Datasets without a Seqera component ignore this.
     preemptible_local_ssd_gb: int | None = None
+
+    # Contact email attached to Cloud Quotas preference requests for this
+    # dataset. Overrides CPGInfrastructureConfig.GCP.quota_contact_email.
+    quota_contact_email: str | None = None
 
     @model_validator(mode='after')
     def _check_name_lengths(self) -> Self:

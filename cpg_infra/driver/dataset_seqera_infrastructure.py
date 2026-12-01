@@ -368,12 +368,16 @@ class DatasetSeqeraInfrastructure:
             if self._dataset_config.preemptible_local_ssd_gb is not None
             else SEQERA_DEFAULT_PREEMPTIBLE_LOCAL_SSD_GB
         )
+        contact_email = self._dataset_config.quota_contact_email or (
+            self._config.gcp.quota_contact_email if self._config.gcp else None
+        )
         self._infra.create_quota_preference(
             'seqera-quota-preemptible-local-ssd',
             service='compute.googleapis.com',
             quota_id='PREEMPTIBLE-LOCAL-SSD-GB-per-project-region',
             preferred_value=str(gb),
             dimensions={'region': self._infra.region},
+            contact_email=contact_email,
         )
 
     def _bind_wif_principals(self) -> None:
