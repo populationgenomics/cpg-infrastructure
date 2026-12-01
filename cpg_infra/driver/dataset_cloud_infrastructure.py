@@ -26,7 +26,7 @@ from cpg_infra.abstraction.base import (
     SecretMembership,
     TemporaryBucketAccessType,
 )
-from cpg_infra.abstraction.gcp import GcpInfrastructure
+from cpg_infra.abstraction.gcp import GcpInfrastructure, days_to_duration
 from cpg_infra.abstraction.hailbatch import (
     HailBatchBillingProject,
     HailBatchUser,
@@ -2064,7 +2064,30 @@ class CPGDatasetCloudInfrastructure:
 
         # mostly because this current format requires the project_id
         main_container_registry = self.infra.create_container_registry('images')
-        dev_container_registry = self.infra.create_container_registry('images-dev')
+        # Delete any dev images that are older than 90 days, or are untagged and
+        # are older than 7 days. See this doc for policy details:
+        # https://cpg-populationanalysis.atlassian.net/wiki/spaces/ST/pages/313425949/Images+Management+Documentation#Development-Registry
+        dev_container_registry = self.infra.create_container_registry(
+            'images-dev',
+            cleanup_policies=[
+                gcp.artifactregistry.RepositoryCleanupPolicyArgs(
+                    id='delete-untagged-older-than-7d',
+                    action='DELETE',
+                    condition=gcp.artifactregistry.RepositoryCleanupPolicyConditionArgs(
+                        tag_state='UNTAGGED',
+                        older_than=days_to_duration(7),
+                    ),
+                ),
+                gcp.artifactregistry.RepositoryCleanupPolicyArgs(
+                    id='delete-older-than-90d',
+                    action='DELETE',
+                    condition=gcp.artifactregistry.RepositoryCleanupPolicyConditionArgs(
+                        tag_state='ANY',
+                        older_than=days_to_duration(90),
+                    ),
+                ),
+            ],
+        )
         tmp_container_registry = self.infra.create_container_registry('images-tmp')
 
         self.infra.add_member_to_container_registry(
