@@ -197,7 +197,7 @@ class CPGInfrastructureConfig(ConfigModel):
         # Default contact email attached to Cloud Quotas preference requests.
         # GCP requires it on any quota-increase request. Override per-dataset via
         # CPGDatasetConfig.quota_contact_email.
-        quota_contact_email: str | None = None
+        quota_contact_email: str
 
     class Hail(ConfigModel):
         class GCP(ConfigModel):
