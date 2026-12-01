@@ -117,6 +117,7 @@ def _config(
                 'budget_notification_pubsub': None,
                 'config_bucket_name': 'nonexistent-config',
                 'dataset_storage_prefix': 'cpg-',
+                'quota_contact_email': 'test@example.org',
             },
             'themis': (
                 {e: _settings(e) for e in ('dev', 'prod')} if themis is None else themis
