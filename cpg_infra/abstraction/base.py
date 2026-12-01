@@ -361,7 +361,12 @@ class CloudInfraBase(ABC):
         pass
 
     @abstractmethod
-    def create_container_registry(self, name: str):
+    def create_container_registry(
+        self,
+        name: str,
+        cleanup_policies: list[Any] | None = None,
+        cleanup_policy_dry_run: bool | None = None,
+    ):
         pass
 
 
@@ -552,5 +557,10 @@ class DryRunInfra(CloudInfraBase):
     def add_blob_to_bucket(self, resource_name, bucket, output_name, contents):
         return f'Add blob to FAKE://{bucket}/{output_name} < {contents!r}'
 
-    def create_container_registry(self, name: str):
+    def create_container_registry(
+        self,
+        name: str,
+        cleanup_policies: list[Any] | None = None,
+        cleanup_policy_dry_run: bool | None = None,
+    ):
         return f'ContainerRegistry: {name}'

@@ -36,6 +36,14 @@ from cpg_infra.config import (
 )
 
 
+def days_to_duration(days: int) -> str:
+    """
+    Convert number of days to duration in seconds. Needed for some
+    GCP pulumi construct settings.
+    """
+    return f'{days * 24 * 60 * 60}s'
+
+
 class BucketMembershipRole(NamedTuple):
     role: str
     resource_key: str
@@ -915,13 +923,21 @@ class GcpInfrastructure(CloudInfraBase):
 
     # region CONTAINER REGISTRY
 
-    def create_container_registry(self, name: str):
+    def create_container_registry(
+        self,
+        name: str,
+        cleanup_policies: list[gcp.artifactregistry.RepositoryCleanupPolicyArgs]
+        | None = None,
+        cleanup_policy_dry_run: bool | None = None,
+    ):
         return gcp.artifactregistry.Repository(
             self.get_pulumi_name('artifact-registry-' + name),
             repository_id=name,
             project=self.project_id,
             format='DOCKER',
             location=self.region,
+            cleanup_policies=cleanup_policies,
+            cleanup_policy_dry_run=cleanup_policy_dry_run,
         )
 
     def add_member_to_container_registry(
