@@ -10,7 +10,7 @@ import os.path
 import re
 from collections import defaultdict
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import pulumi
 import pulumi_gcp as gcp
@@ -1949,14 +1949,15 @@ class CPGDatasetCloudInfrastructure:
         *,
         environment: str,
         namespace: ThemisNamespace,
+        account: Literal['sandbox', 'web'],
     ):
-        """Give a Themis sandbox account read on one namespace's bucket."""
+        """Give a Themis sandbox or web account read on one namespace's bucket."""
         self.check_themis_data_readable(namespace)
 
         # Bind directly rather than through main_read_group or test_read_group,
         # which also cover the namespace's -tmp and -analysis buckets.
         self.infra.add_member_to_bucket(
-            f'themis-{environment}-sandbox-{namespace}-bucket-read',
+            f'themis-{environment}-{account}-{namespace}-bucket-read',
             bucket=self.main_bucket if namespace == 'main' else self.test_bucket,
             member=member,
             membership=BucketMembership.READ,

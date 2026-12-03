@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
@@ -90,6 +91,7 @@ def _settings(environment: str, **overrides: Any) -> dict[str, Any]:
         'project': _project(environment),
         'auth_service_account': _sa(f'auth-{environment}'),
         'sandbox_service_account': _sa(f'sandbox-{environment}'),
+        'web_service_account': _sa(f'web-{environment}'),
         'sample_metadata_service_account': _sa(f'sample-metadata-{environment}'),
         'namespace': 'test' if environment == 'dev' else 'main',
         'allowed_datasets': sorted(DATASETS),
@@ -133,6 +135,7 @@ def _config(
     ('shared', 'message'),
     [
         ({'sandbox_service_account': _sa('sandbox')}, 'a sandbox service account'),
+        ({'web_service_account': _sa('web')}, 'a web service account'),
         (
             {'sample_metadata_service_account': _sa('sample-metadata')},
             'a sample metadata service account',
@@ -338,16 +341,18 @@ def test_setup_themis_writes_each_environments_acl_and_grants_access(
         for env in ('dev', 'prod')
     }
 
-    # for its own ACL's datasets in its namespace, each sandbox service account
-    # reads only the bucket, and each sample metadata service account reads only
-    # the metamist project
+    # for its own ACL's datasets in its namespace, each sandbox and web service
+    # account reads only the bucket, and each sample metadata service account
+    # reads only the metamist project
     assert _data_readers(cloud_infras) == {
         'ds-a': {
             ('bucket', _sa('sandbox-dev'), 'test'),
+            ('bucket', _sa('web-dev'), 'test'),
             ('metamist', _sa('sample-metadata-dev'), 'test'),
         },
         'ds-b': {
             ('bucket', _sa('sandbox-prod'), 'main'),
+            ('bucket', _sa('web-prod'), 'main'),
             ('metamist', _sa('sample-metadata-prod'), 'main'),
         },
         'ds-c': set(),
@@ -472,7 +477,7 @@ def _bucket_readers(
     ('namespace', 'metamist_read'),
     [('main', SM_MAIN_READ), ('test', SM_TEST_READ)],
 )
-def test_sandbox_reads_its_namespaces_bucket_and_sample_metadata_its_metamist(
+def test_sandbox_and_web_read_their_namespaces_bucket_and_sample_metadata_its_metamist(
     namespace: ThemisNamespace,
     metamist_read: str,
 ):
@@ -487,9 +492,15 @@ def test_sandbox_reads_its_namespaces_bucket_and_sample_metadata_its_metamist(
     invokers = provider.create_group(driver.infra, 'invokers', cache_members=False)
     cast('MagicMock', driver.root).gcp_metamist_invoker_group = invokers
     sandbox_sa = _sa('sandbox-x')
+    web_sa = _sa('web-x')
     sample_metadata_sa = _sa('sample-metadata-x')
 
-    driver.add_themis_bucket_reader(sandbox_sa, environment='x', namespace=namespace)
+    driver.add_themis_bucket_reader(
+        sandbox_sa, environment='x', namespace=namespace, account='sandbox'
+    )
+    driver.add_themis_bucket_reader(
+        web_sa, environment='x', namespace=namespace, account='web'
+    )
     driver.add_themis_metamist_reader(
         sample_metadata_sa, environment='x', namespace=namespace
     )
@@ -505,9 +516,13 @@ def test_sandbox_reads_its_namespaces_bucket_and_sample_metadata_its_metamist(
     }
     read = {
         sa: {name for name, b in buckets.items() if sa in _bucket_readers(driver, b)}
-        for sa in (sandbox_sa, sample_metadata_sa)
+        for sa in (sandbox_sa, web_sa, sample_metadata_sa)
     }
-    assert read == {sandbox_sa: {namespace}, sample_metadata_sa: set()}
+    assert read == {
+        sandbox_sa: {namespace},
+        web_sa: {namespace},
+        sample_metadata_sa: set(),
+    }
     # update_metamist_members sends this group's members as the project's readers
     resolved = {
         kind: {m.cloud_id for m in provider.resolve_group_members(group)}
@@ -515,15 +530,17 @@ def test_sandbox_reads_its_namespaces_bucket_and_sample_metadata_its_metamist(
     }
     in_metamist_groups = {
         sa: {kind for kind, members in resolved.items() if sa in members}
-        for sa in (sandbox_sa, sample_metadata_sa)
+        for sa in (sandbox_sa, web_sa, sample_metadata_sa)
     }
     assert in_metamist_groups == {
         sandbox_sa: set(),
+        web_sa: set(),
         sample_metadata_sa: {metamist_read},
     }
     may_invoke = {m.cloud_id for m in provider.resolve_group_members(invokers)}
     assert sample_metadata_sa in may_invoke
     assert sandbox_sa not in may_invoke
+    assert web_sa not in may_invoke
 
 
 @pytest.mark.parametrize(
@@ -543,10 +560,12 @@ def test_data_readers_need_their_namespaces_storage_and_metamist(
     driver = _dataset_cloud_infra(
         _dataset('ds-a', **{'components': {'gcp': ['storage', 'metamist']}, **extra}),
     )
-    for add_reader in (
-        driver.add_themis_bucket_reader,
+    add_readers: list[Callable[..., object]] = [
+        partial(driver.add_themis_bucket_reader, account='sandbox'),
+        partial(driver.add_themis_bucket_reader, account='web'),
         driver.add_themis_metamist_reader,
-    ):
+    ]
+    for add_reader in add_readers:
         with pytest.raises(
             ValueError, match=f'ds-a: Themis reads its {namespace} .*{missing}'
         ):
