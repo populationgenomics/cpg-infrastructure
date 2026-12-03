@@ -888,6 +888,13 @@ class CPGInfrastructure:
                     settings.sandbox_service_account,
                     environment=environment,
                     namespace=settings.namespace,
+                    account='sandbox',
+                )
+                cloud_infra.add_themis_bucket_reader(
+                    settings.web_service_account,
+                    environment=environment,
+                    namespace=settings.namespace,
+                    account='web',
                 )
                 cloud_infra.add_themis_metamist_reader(
                     settings.sample_metadata_service_account,

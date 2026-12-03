@@ -340,9 +340,11 @@ class CPGInfrastructureConfig(ConfigModel):
         auth_service_account: str
         # reads the buckets of the datasets in the ACL
         sandbox_service_account: str
+        # reads these buckets to show their files in the browser
+        web_service_account: str
         # reads the metamist projects of the datasets in the ACL
         sample_metadata_service_account: str
-        # the dataset namespace that these two service accounts read
+        # the dataset namespace that these service accounts read
         namespace: ThemisNamespace
         allowed_datasets: list[str]
 
@@ -445,10 +447,10 @@ class CPGInfrastructureConfig(ConfigModel):
 
     @model_validator(mode='after')
     def _themis_environments_differ(self) -> 'CPGInfrastructureConfig':
-        # ensure that each sandbox service account, sample metadata service account
-        # and project is unique across all themis environments, otherwise a service
-        # account would be added twice to each dataset, and the ACL's secret would
-        # be created twice
+        # ensure that each sandbox service account, web service account, sample
+        # metadata service account and project is unique across all themis
+        # environments, otherwise a service account would be added twice to each
+        # dataset, and the ACL's secret would be created twice
         sandbox_service_accounts = [
             t.sandbox_service_account for t in self.themis.values()
         ]
@@ -456,6 +458,9 @@ class CPGInfrastructureConfig(ConfigModel):
             raise ValueError(
                 'Themis environments must not share a sandbox service account'
             )
+        web_service_accounts = [t.web_service_account for t in self.themis.values()]
+        if len(set(web_service_accounts)) != len(web_service_accounts):
+            raise ValueError('Themis environments must not share a web service account')
         sample_metadata_service_accounts = [
             t.sample_metadata_service_account for t in self.themis.values()
         ]
