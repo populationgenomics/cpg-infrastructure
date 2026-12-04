@@ -710,10 +710,10 @@ class CPGInfrastructure:
         )
 
         self.common_gcp_infra.add_secret_member(
-            'seqera-platform-config-resolver-accessor',
+            'seqera-platform-config-scheduled-job-accessor',
             secret=secret,
             project=self.config.analysis_runner.gcp.project,
-            member=self.config.analysis_runner.gcp.config_resolver_machine_account,
+            member=self.config.analysis_runner.gcp.scheduled_job_machine_account,
             membership=SecretMembership.ACCESSOR,
         )
 

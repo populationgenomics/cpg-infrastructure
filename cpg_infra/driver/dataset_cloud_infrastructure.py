@@ -1916,11 +1916,11 @@ class CPGDatasetCloudInfrastructure:
                     permissions=METAMIST_PERMISSIONS,
                 ),
             )
-            # allow the analysis-runner config resolver to read and update the analysis-runner entries
+            # allow the analysis-runner scheduled job to read and update the analysis-runner entries
             sm_access_levels.append(
                 SampleMetadataAccessorMembership(
-                    name='analysis-runner-seqera-config-resolver',
-                    member=self.config.analysis_runner.gcp.config_resolver_machine_account,
+                    name='analysis-runner-scheduled-job',
+                    member=self.config.analysis_runner.gcp.scheduled_job_machine_account,
                     permissions=(
                         SM_TEST_READ,
                         SM_TEST_WRITE,
