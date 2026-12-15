@@ -61,6 +61,10 @@ _HEAD_JOB_ROLES: tuple[str, ...] = (
     'roles/batch.jobsEditor',
     'roles/logging.viewer',
     'roles/iam.workloadIdentityUser',
+    # When seqera validates credentials, it does so with a cheap call to list the
+    # buckets in a project. This role grants buckets.list and buckets.get, and doesn't
+    # give any access to objects within buckets. Without it, seqera can't validate creds
+    'roles/storage.bucketViewer',
 )
 
 # Task Job SA runs the actual compute tasks and can spawn nested subtasks
@@ -85,6 +89,13 @@ _WORKSPACE_TYPE_FOR_LEVEL: dict[str, str] = {
     'standard': 'main',
     'test': 'test',
 }
+
+# Default regional Preemptible Local SSD quota (GB) applied to every
+# Seqera-integrated dataset. Nextflow/Google Batch pipelines run on spot
+# (preemptible) VMs backed by Local SSD scratch, and the default regional
+# quota is 0 GB which blocks job startup. Override per-dataset via
+# `CPGDatasetConfig.preemptible_local_ssd_gb`.
+SEQERA_DEFAULT_PREEMPTIBLE_LOCAL_SSD_GB = 7500
 
 # Dataproc autoscaling policy definitions for Seqera-integrated datasets
 # Policy specification : https://cpg-populationanalysis.atlassian.net/wiki/spaces/ST/pages/1563688973/Dataproc+Autoscaling+Policies
@@ -195,20 +206,31 @@ class DatasetSeqeraInfrastructure:
         # Make display_name and pool_id short so it does fit within the 32-char cap
         # `sqwif` stands for "Seqera Workload Identity Federation"
         pool_id = f'{self._dataset_config.dataset}-sqwif'
-        return gcp.iam.WorkloadIdentityPool(
+        return self._infra.create_workload_identity_pool(
             pool_id,
-            workload_identity_pool_id=pool_id,
             display_name=pool_id,
             description=(
                 'Federates Seqera Cloud OIDC tokens to per-dataset GCP '
                 'service accounts.'
             ),
-            project=self._infra.project_id,
         )
 
     @cached_property
     def _wif_provider(self) -> gcp.iam.WorkloadIdentityPoolProvider:
         assert self._config.seqera is not None
+        # Workspace ids are unique within seqera, but for an extra piece of safety,
+        # also add assertion that includes the org id.
+        org_id = self._config.seqera.org_id
+        workspace_ids = sorted(
+            {
+                self._workspace_ids[_WORKSPACE_TYPE_FOR_LEVEL[level]]
+                for level in self._access_levels
+            }
+        )
+        attribute_condition = ' || '.join(
+            f"assertion.sub.startsWith('org:{org_id}:wsp:{ws_id}:')"
+            for ws_id in workspace_ids
+        )
         return gcp.iam.WorkloadIdentityPoolProvider(
             self._infra.get_pulumi_name(
                 f'seqera-wif-provider-{self._dataset_config.dataset}',
@@ -222,7 +244,11 @@ class DatasetSeqeraInfrastructure:
             oidc=gcp.iam.WorkloadIdentityPoolProviderOidcArgs(
                 issuer_uri=self._config.seqera.wif_issuer_uri,
             ),
-            attribute_mapping={'google.subject': 'assertion.sub'},
+            attribute_mapping={
+                'google.subject': 'assertion.sub',
+                'attribute.workspace': "assertion.sub.extract('wsp:{workspace}:')",
+            },
+            attribute_condition=attribute_condition,
         )
 
     def _account_id_for(self, level: str) -> str:
@@ -268,7 +294,9 @@ class DatasetSeqeraInfrastructure:
         self._grant_project_roles()
         self._bind_wif_principals()
         self._grant_work_bucket_access()
+        self._grant_main_tmp_bucket_access()
         self._create_dataproc_autoscaling_policies()
+        self._set_quota_preferences()
         self._setup_seqera_compute_environments()
         self._setup_workspace_participants()
 
@@ -328,17 +356,40 @@ class DatasetSeqeraInfrastructure:
                 )
             )
 
+    def _set_quota_preferences(self) -> None:
+        """Raise the Preemptible Local SSD quota for the dataset's project.
+
+        Uses ``CPGDatasetConfig.preemptible_local_ssd_gb`` when set, otherwise
+        falls back to ``SEQERA_DEFAULT_PREEMPTIBLE_LOCAL_SSD_GB``. The
+        preference targets ``self._infra.region``.
+        """
+        gb = (
+            self._dataset_config.preemptible_local_ssd_gb
+            if self._dataset_config.preemptible_local_ssd_gb is not None
+            else SEQERA_DEFAULT_PREEMPTIBLE_LOCAL_SSD_GB
+        )
+        contact_email = self._dataset_config.quota_contact_email or (
+            self._config.gcp.quota_contact_email if self._config.gcp else None
+        )
+        self._infra.create_quota_preference(
+            'seqera-quota-preemptible-local-ssd',
+            service='compute.googleapis.com',
+            quota_id='PREEMPTIBLE-LOCAL-SSD-GB-per-project-region',
+            preferred_value=str(gb),
+            dimensions={'region': self._infra.region},
+            contact_email=contact_email,
+        )
+
     def _bind_wif_principals(self) -> None:
         assert self._config.seqera is not None
-        org_id = self._config.seqera.org_id
         # Ensure the provider is materialised so pool exists before bindings.
         _ = self._wif_provider
 
         def _make_principal(workspace_id: int) -> pulumi.Output[str]:
-            wif_subject = f'org:{org_id}:wsp:{workspace_id}:workflow'
             return self._wif_pool.name.apply(
                 lambda pool_name: (
-                    f'principal://iam.googleapis.com/{pool_name}/subject/{wif_subject}'
+                    f'principalSet://iam.googleapis.com/{pool_name}'
+                    f'/attribute.workspace/{workspace_id}'
                 ),
             )
 
@@ -390,6 +441,20 @@ class DatasetSeqeraInfrastructure:
                 self._parent.analysis_group,
                 BucketMembership.READ,
             )
+
+    def _grant_main_tmp_bucket_access(self) -> None:
+        # Seqera Dataproc clusters use main-tmp as their staging/temp bucket
+        # seqera-full already has MUTATE transitively via full_group;
+        # seqera-standard needs an explicit grant
+        standard_sa = self._service_accounts.get('standard')
+        if standard_sa is None:
+            return
+        self._infra.add_member_to_bucket(
+            'seqera-standard-main-tmp-bucket-admin',
+            self._parent.main_tmp_bucket,
+            standard_sa,
+            BucketMembership.MUTATE,
+        )
 
     def _work_dir_for_access_level(self, level: str) -> pulumi.Output[str]:
         """

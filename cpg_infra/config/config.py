@@ -6,7 +6,7 @@ specific dataset.
 """
 
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import pulumi
 from pydantic import (
@@ -14,6 +14,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_serializer,
+    model_validator,
 )
 from pydantic.alias_generators import to_camel
 
@@ -35,7 +36,13 @@ GroupName = Literal[
     'tmp-main-read-access',
     'external-repository-reader',
     'igv-desktop-access',
+    # Themis roles; these create no group
+    'themis-manager',
+    'themis-curator',
 ]
+
+
+ThemisNamespace = Literal['main', 'test']
 
 
 class CPGInfrastructureUser(ConfigModel):
@@ -187,6 +194,10 @@ class CPGInfrastructureConfig(ConfigModel):
         # Creating groups without an initial member requires extra access permissions
         # so allow this to be turned off to make dev deploys possible
         create_empty_groups: bool = True
+        # Default contact email attached to Cloud Quotas preference requests.
+        # GCP requires it on any quota-increase request. Override per-dataset via
+        # CPGDatasetConfig.quota_contact_email.
+        quota_contact_email: str
 
     class Hail(ConfigModel):
         class GCP(ConfigModel):
@@ -323,6 +334,23 @@ class CPGInfrastructureConfig(ConfigModel):
         github_auth_token_username: str
         github_auth_token_base_url: str
 
+    class Themis(ConfigModel):
+        """One Themis environment, e.g. dev or prod"""
+
+        # the Themis deployment's GCP project, which holds the ACL secret
+        project: str
+        # reads the ACL secret
+        auth_service_account: str
+        # reads the buckets of the datasets in the ACL
+        sandbox_service_account: str
+        # reads these buckets to show their files in the browser
+        web_service_account: str
+        # reads the metamist projects of the datasets in the ACL
+        sample_metadata_service_account: str
+        # the dataset namespace that these service accounts read
+        namespace: ThemisNamespace
+        allowed_datasets: list[str]
+
     class Billing(ConfigModel):
         class GCP(ConfigModel):
             """Details of the BILLING account"""
@@ -401,6 +429,8 @@ class CPGInfrastructureConfig(ConfigModel):
     seqera: Seqera | None = None
     # configuration options for billing + billing aggregation
     billing: Billing | None = None
+    # configuration options for each Themis environment
+    themis: dict[str, Themis] = Field(default_factory=dict)
     # list of additional adhoc groups under infrastructure management
     adhoc_groups: list[CPGInfrastructureGroup] | None = None
 
@@ -417,6 +447,36 @@ class CPGInfrastructureConfig(ConfigModel):
     budget_notification_thresholds: list[float] = Field(
         default_factory=lambda: [0.5, 0.9, 1.0],
     )
+
+    @model_validator(mode='after')
+    def _themis_environments_differ(self) -> 'CPGInfrastructureConfig':
+        # ensure that each sandbox service account, web service account, sample
+        # metadata service account and project is unique across all themis
+        # environments, otherwise a service account would be added twice to each
+        # dataset, and the ACL's secret would be created twice
+        sandbox_service_accounts = [
+            t.sandbox_service_account for t in self.themis.values()
+        ]
+        if len(set(sandbox_service_accounts)) != len(sandbox_service_accounts):
+            raise ValueError(
+                'Themis environments must not share a sandbox service account'
+            )
+        web_service_accounts = [t.web_service_account for t in self.themis.values()]
+        if len(set(web_service_accounts)) != len(web_service_accounts):
+            raise ValueError('Themis environments must not share a web service account')
+        sample_metadata_service_accounts = [
+            t.sample_metadata_service_account for t in self.themis.values()
+        ]
+        if len(set(sample_metadata_service_accounts)) != len(
+            sample_metadata_service_accounts
+        ):
+            raise ValueError(
+                'Themis environments must not share a sample metadata service account'
+            )
+        projects = [t.project for t in self.themis.values()]
+        if len(set(projects)) != len(projects):
+            raise ValueError('Themis environments must not share a project')
+        return self
 
 
 class DataprocAutoscalingPolicySpec(ConfigModel):
@@ -490,6 +550,12 @@ class SeqeraAccount(ConfigModel):
 
     account_id: str
     cloud_id: str | pulumi.Output[str]
+
+
+# seqera-{dataset}-oidc, max 32
+MAX_DATASET_NAME_LENGTH = 20
+# Hail SA {name}-standard-NNN, max 30
+MAX_HAIL_NAME_LENGTH = 17
 
 
 class CPGDatasetConfig(ConfigModel):
@@ -629,6 +695,31 @@ class CPGDatasetConfig(ConfigModel):
     members: dict[GroupName, list[MemberKey]] = Field(default_factory=dict)
 
     upload_config: UploadConfig | None = None
+
+    # Regional Preemptible Local SSD quota (GB) applied to Seqera-enabled
+    # datasets. Overrides the Seqera default
+    # (dataset_seqera_infrastructure.SEQERA_DEFAULT_PREEMPTIBLE_LOCAL_SSD_GB).
+    # Datasets without a Seqera component ignore this.
+    preemptible_local_ssd_gb: int | None = None
+
+    # Contact email attached to Cloud Quotas preference requests for this
+    # dataset. Overrides CPGInfrastructureConfig.GCP.quota_contact_email.
+    quota_contact_email: str | None = None
+
+    @model_validator(mode='after')
+    def _check_name_lengths(self) -> Self:
+        if len(self.dataset) > MAX_DATASET_NAME_LENGTH:
+            raise ValueError(
+                f'Dataset name {self.dataset!r} is longer than '
+                f'{MAX_DATASET_NAME_LENGTH} characters',
+            )
+        hail_name = self.gcp.hail_service_account_dataset_name_override or self.dataset
+        if len(hail_name) > MAX_HAIL_NAME_LENGTH:
+            raise ValueError(
+                f'Hail name {hail_name!r} is longer than {MAX_HAIL_NAME_LENGTH} '
+                'characters, set gcp.hail_service_account_dataset_name_override',
+            )
+        return self
 
     def metamist_project_meta(self, suffix: str = '') -> dict[str, str | list[str]]:
         """Build the metamist project meta dict from this config.

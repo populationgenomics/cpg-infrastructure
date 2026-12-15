@@ -3,6 +3,7 @@
 """Computes aggregate bucket disk usage stats."""
 
 import gzip
+import hashlib
 import json
 import logging
 import sys
@@ -37,6 +38,37 @@ STORAGE_COST_MONTHLY_PER_GB_SYDNEY = {
     'ARCHIVE': 0.0025,
 }
 
+# Balance hash size and collision risk, 128 bits is a reasonable compromise
+CONTENT_HASH_BYTES = 16  # 128 bits
+CONTENT_HASH_MODULUS = 2 ** (8 * CONTENT_HASH_BYTES)
+
+# Keep a record of large individual files over this threshold
+LARGE_FILE_MIN_BYTES = 2**30  # 1 GiB
+LARGE_FILES_SUFFIX = '.large_files.json.gz'
+
+
+def content_hash(blob: storage.Blob) -> int:
+    """
+    Generate 128-bit number identifying the blob's contents
+
+    This uses the GCS CRC32C hash as that will always exist. MD5 hash won't be there
+    if file was part of a multipart upload. Also includes the blob size in the
+    hash to avoid the chance of a collision.
+    """
+    digest = hashlib.sha256(f'{blob.size}:{blob.crc32c}'.encode()).digest()
+    return int.from_bytes(digest[:CONTENT_HASH_BYTES], 'big')
+
+
+def hash_to_hex(hash_value: int) -> str:
+    """
+    Content hashes are stored as hex, as a 128 bit number in JSON would cause
+    problems for JSON parsers that expect max 53 bits (ie, javascript)
+
+    >>> hash_to_hex(255)
+    '000000000000000000000000000000ff'
+    """
+    return hash_value.to_bytes(CONTENT_HASH_BYTES, 'big').hex()
+
 
 def aggregate_level(name: str) -> str:
     """
@@ -65,6 +97,25 @@ def aggregate_level(name: str) -> str:
     return ''  # Root level
 
 
+def is_hail_internal(name: str) -> bool:
+    """
+    Whether the blob is part of a Hail table / matrix table / VDS.
+
+    >>> is_hail_internal('some/folder/and/a/hail_table.ht/index/files/part12345')
+    True
+    >>> is_hail_internal('some/folder/and/a/filename.bam')
+    False
+    """
+    return any(ext in name for ext in ('.ht/', '.mt/', '.vds/'))
+
+
+def write_json_gz(path: str, data: dict):
+    """Write data as gzipped JSON to a local or cloud path."""
+    logging.info(f'Writing results to {path}...')
+    with AnyPath(path).open('wb') as f, gzip.open(f, 'wt') as gzf:
+        json.dump(data, gzf)
+
+
 def main():
     """Main entrypoint."""
     if len(sys.argv) != 3:  # noqa: PLR2004
@@ -82,6 +133,7 @@ def main():
     aggregate_stats: defaultdict[str, defaultdict[str, int]] = defaultdict(
         lambda: defaultdict(int),
     )
+    large_files: dict[str, dict[str, int | float | str]] = {}
     for bucket_suffix in BUCKET_SUFFIXES:
         if access_level == 'test' and not bucket_suffix.startswith('test'):
             continue  # Skip main buckets when testing.
@@ -90,23 +142,32 @@ def main():
         count_stats_for_bucket(
             storage_client=storage_client,
             aggregate_stats_container=aggregate_stats,
+            large_files_container=large_files,
             bucket_name=bucket_name,
         )
 
+    # Folder hashes are summed as ints while counting, so convert them at the end.
+    # Large file hashes are already stored as hex.
+    for stats in aggregate_stats.values():
+        stats['content_hash'] = hash_to_hex(stats['content_hash'])  # type: ignore[assignment]
+
     output = sys.argv[2]
-    logging.info(f'Writing results to {output}...')
-    with AnyPath(output).open('wb') as f, gzip.open(f, 'wt') as gzf:
-        json.dump(aggregate_stats, gzf)  # type: ignore[arg-type, PGH003]
+    write_json_gz(output, aggregate_stats)
+
+    large_files_output_path = output.removesuffix('.json.gz') + LARGE_FILES_SUFFIX
+    write_json_gz(large_files_output_path, large_files)
 
 
 def count_stats_for_bucket(
     storage_client: storage.Client,
     aggregate_stats_container: defaultdict,
+    large_files_container: dict,
     bucket_name: str,
 ):
     """
     Calculate blob statistics for the given bucket and
-    put them in the aggregate_stats_container.
+    put them in the aggregate_stats_container. Large individual files
+    are also recorded individually in large_files_container
     """
     try:
         logging.info(f'Listing blobs in {bucket_name}...')
@@ -118,16 +179,45 @@ def count_stats_for_bucket(
                 s = naturalsize(sys.getsizeof(aggregate_stats_container))
                 logging.info(f'{count // 10**6} M blobs... aggregate dict is using {s}')
             folder = f'/{aggregate_level(blob.name)}'
+            # Don't compute blob hash for empty files/folders
+            blob_hash = content_hash(blob) if blob.size else 0
+            size_in_gb = blob.size / 2**30
+            # Assumes the bucket is in Sydney.
+            blob_cost = (
+                size_in_gb * STORAGE_COST_MONTHLY_PER_GB_SYDNEY[blob.storage_class]
+            )
+            if blob.size >= LARGE_FILE_MIN_BYTES and not is_hail_internal(blob.name):
+                large_files_container[f'gs://{bucket_name}/{blob.name}'] = {
+                    'size': blob.size,
+                    f'{blob.storage_class}_bytes': blob.size,
+                    'num_blobs': 1,
+                    'content_hash': hash_to_hex(blob_hash),
+                    'monthly_storage_cost': blob_cost,
+                }
             while True:
                 path = f'gs://{bucket_name}{folder}'
                 stats = aggregate_stats_container[path]
                 stats['size'] += blob.size
                 stats[f'{blob.storage_class}_bytes'] += blob.size
                 stats['num_blobs'] += 1
-                size_in_gb = blob.size / 2**30
-                stats['monthly_storage_cost'] += (  # Assumes the bucket is in Sydney.
-                    size_in_gb * STORAGE_COST_MONTHLY_PER_GB_SYDNEY[blob.storage_class]
-                )
+
+                # Files aren't in any partcular order, so to get a consistent
+                # hash, we add the 128 bit hash numbers together. In the same
+                # way that 1 + 2 is the same as 2 + 1, the same holds true for
+                # these large hash numbers. They are modulo 2^128 so that the
+                # hash size doesn't continue to grow as more hashes are added
+                # This increases collision risk but should remain very low
+                #
+                # This approach is outlined in this article:
+                # https://www.jeremykun.com/2021/10/14/group-actions-and-hashing-unordered-multisets/
+                # Which identifies the downside that empty files can't be included
+                # in the hash. That isn't too much of a problem for this solution
+                # as we primiarly want to be able to use the has to find large
+                # folders that exist in multiple places.
+                stats['content_hash'] = (
+                    stats['content_hash'] + blob_hash
+                ) % CONTENT_HASH_MODULUS
+                stats['monthly_storage_cost'] += blob_cost
                 if not folder:
                     break
                 folder = folder[: folder.rfind('/')]

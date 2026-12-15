@@ -10,7 +10,7 @@ import os.path
 import re
 from collections import defaultdict
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import pulumi
 import pulumi_gcp as gcp
@@ -26,7 +26,7 @@ from cpg_infra.abstraction.base import (
     SecretMembership,
     TemporaryBucketAccessType,
 )
-from cpg_infra.abstraction.gcp import GcpInfrastructure
+from cpg_infra.abstraction.gcp import GcpInfrastructure, days_to_duration
 from cpg_infra.abstraction.hailbatch import (
     HailBatchBillingProject,
     HailBatchUser,
@@ -37,6 +37,7 @@ from cpg_infra.config import (
     CPGInfrastructureConfig,
     HailAccount,
     SeqeraAccount,
+    ThemisNamespace,
 )
 from cpg_infra.driver.constants import (
     IGV_DESKTOP_ACCESS,
@@ -561,6 +562,8 @@ class CPGDatasetCloudInfrastructure:
 
     def setup_gcp_monitoring_access(self):
         assert isinstance(self.infra, GcpInfrastructure)
+
+        self.infra.enable_logging_api()
 
         self.infra.add_project_role(
             'project-compute-viewer',
@@ -1229,6 +1232,7 @@ class CPGDatasetCloudInfrastructure:
                 member=self.config.web_service.gcp.server_machine_account,  # WEB_SERVER_SERVICE_ACCOUNT,
                 membership=BucketMembership.READ,
             )
+
 
             dev_account = self.config.web_service.gcp.dev_server_machine_account
             if dev_account and self.dataset_config.enable_analysis_runner_dev:
@@ -1961,6 +1965,64 @@ class CPGDatasetCloudInfrastructure:
                 )
 
     # endregion SAMPLE METADATA
+    # region THEMIS
+
+    def check_themis_data_readable(self, namespace: ThemisNamespace):
+        """Raise unless add_themis_bucket_reader and add_themis_metamist_reader
+        can grant read on `namespace`."""
+        needs = {
+            'the storage component': self.should_setup_storage,
+            'the metamist component': self.should_setup_metamist,
+            'enable_metamist_project': self.dataset_config.enable_metamist_project,
+        }
+        if namespace == 'test':
+            needs['setup_test'] = self.dataset_config.setup_test
+        if missing := [need for need, present in needs.items() if not present]:
+            raise ValueError(
+                f'{self.dataset_config.dataset}: Themis reads its {namespace} '
+                f'bucket and {namespace} metamist project, which needs '
+                f'{", ".join(missing)}',
+            )
+
+    def add_themis_bucket_reader(
+        self,
+        member: str,
+        *,
+        environment: str,
+        namespace: ThemisNamespace,
+        account: Literal['sandbox', 'web'],
+    ):
+        """Give a Themis sandbox or web account read on one namespace's bucket."""
+        self.check_themis_data_readable(namespace)
+
+        # Bind directly rather than through main_read_group or test_read_group,
+        # which also cover the namespace's -tmp and -analysis buckets.
+        self.infra.add_member_to_bucket(
+            f'themis-{environment}-{account}-{namespace}-bucket-read',
+            bucket=self.main_bucket if namespace == 'main' else self.test_bucket,
+            member=member,
+            membership=BucketMembership.READ,
+        )
+
+    def add_themis_metamist_reader(
+        self,
+        member: str,
+        *,
+        environment: str,
+        namespace: ThemisNamespace,
+    ):
+        """Give a Themis sample metadata account read on one namespace's metamist project."""
+        self.check_themis_data_readable(namespace)
+
+        metamist_read = SM_MAIN_READ if namespace == 'main' else SM_TEST_READ
+        self.metamist_groups[metamist_read].add_member(
+            self.infra.get_pulumi_name(
+                f'themis-{environment}-sample-metadata-in-sample-metadata-{metamist_read}',
+            ),
+            member=member,
+        )
+
+    # endregion THEMIS
     # region CONTAINER REGISTRY
 
     def setup_container_registry(self):
@@ -2044,7 +2106,30 @@ class CPGDatasetCloudInfrastructure:
 
         # mostly because this current format requires the project_id
         main_container_registry = self.infra.create_container_registry('images')
-        dev_container_registry = self.infra.create_container_registry('images-dev')
+        # Delete any dev images that are older than 90 days, or are untagged and
+        # are older than 7 days. See this doc for policy details:
+        # https://cpg-populationanalysis.atlassian.net/wiki/spaces/ST/pages/313425949/Images+Management+Documentation#Development-Registry
+        dev_container_registry = self.infra.create_container_registry(
+            'images-dev',
+            cleanup_policies=[
+                gcp.artifactregistry.RepositoryCleanupPolicyArgs(
+                    id='delete-untagged-older-than-7d',
+                    action='DELETE',
+                    condition=gcp.artifactregistry.RepositoryCleanupPolicyConditionArgs(
+                        tag_state='UNTAGGED',
+                        older_than=days_to_duration(7),
+                    ),
+                ),
+                gcp.artifactregistry.RepositoryCleanupPolicyArgs(
+                    id='delete-older-than-90d',
+                    action='DELETE',
+                    condition=gcp.artifactregistry.RepositoryCleanupPolicyConditionArgs(
+                        tag_state='ANY',
+                        older_than=days_to_duration(90),
+                    ),
+                ),
+            ],
+        )
         tmp_container_registry = self.infra.create_container_registry('images-tmp')
 
         self.infra.add_member_to_container_registry(
@@ -2115,6 +2200,9 @@ class CPGDatasetCloudInfrastructure:
 
     def setup_notebooks(self):
         self.setup_notebooks_account_permissions()
+
+        if self.should_setup_storage:
+            self.setup_notebook_outputs_bucket_permissions()
 
     def setup_notebooks_account_permissions(self):
         # allow access group to use notebook account
@@ -2290,31 +2378,45 @@ class CPGDatasetCloudInfrastructure:
             max_duration='604800s',  # 7 days
         )
 
-        # Export entitlement ID for reference
-        pulumi.export(
-            f'pam-entitlement-{self.dataset_config.dataset}-read',
-            f'pam-{self.dataset_config.dataset}-read',
-        )
-
     @cached_property
     def notebook_account(self):
         assert self.config.notebooks
-        account = self.infra.create_machine_account(
+        return self.infra.create_machine_account(
             f'notebook-{self.dataset_config.dataset}',
             project=self.config.notebooks.gcp.project,
         )
 
-        # Export for PAM stack StackReference
-        pulumi.export(
-            f'notebook-{self.dataset_config.dataset}-id',
-            account.id,
-        )
-        pulumi.export(
-            f'notebook-{self.dataset_config.dataset}-email',
-            account.email,
+    def setup_notebook_outputs_bucket_permissions(self):
+        self.infra.add_member_to_bucket(
+            'notebook-outputs-bucket-read',
+            self.notebook_outputs_bucket,
+            self.notebook_account,
+            BucketMembership.READ,
         )
 
-        return account
+        self.infra.add_member_to_bucket(
+            'notebook-outputs-bucket-view-create',
+            self.notebook_outputs_bucket,
+            self.notebook_account,
+            BucketMembership.APPEND,
+        )
+
+        self.infra.add_member_to_bucket(
+            'notebook-outputs-bucket-admin',
+            self.notebook_outputs_bucket,
+            self.notebook_account,
+            BucketMembership.MUTATE,
+        )
+
+    @cached_property
+    def notebook_outputs_bucket(self):
+        return self.infra.create_bucket(
+            'notebook-outputs',
+            lifecycle_rules=[self.infra.bucket_rule_temporary()],
+            versioning=False,
+            autoclass=self.dataset_config.autoclass,
+            soft_delete_protection=False,
+        )
 
     # endregion NOTEBOOKS
     # region ANALYSIS RUNNER

@@ -36,6 +36,14 @@ from cpg_infra.config import (
 )
 
 
+def days_to_duration(days: int) -> str:
+    """
+    Convert number of days to duration in seconds. Needed for some
+    GCP pulumi construct settings.
+    """
+    return f'{days * 24 * 60 * 60}s'
+
+
 class BucketMembershipRole(NamedTuple):
     role: str
     resource_key: str
@@ -215,6 +223,16 @@ class GcpInfrastructure(CloudInfraBase):
         )
 
     @cached_property
+    def _svc_logging(self):
+        return gcp.projects.Service(
+            self.get_pulumi_name('logging-service'),
+            service='logging.googleapis.com',
+            disable_on_destroy=False,
+            project=self.project_id,
+            opts=pulumi.resource.ResourceOptions(depends_on=[self._svc_serviceusage]),
+        )
+
+    @cached_property
     def _svc_cloudbilling(self):
         return gcp.projects.Service(
             self.get_pulumi_name('cloudbilling-service'),
@@ -234,6 +252,18 @@ class GcpInfrastructure(CloudInfraBase):
             disable_on_destroy=False,
             project=self.project_id,
             opts=pulumi.resource.ResourceOptions(depends_on=[self._svc_cloudbilling]),
+        )
+
+    @cached_property
+    def _svc_cloudquotas(self):
+        return gcp.projects.Service(
+            self.get_pulumi_name('cloudquotas-service'),
+            service='cloudquotas.googleapis.com',
+            disable_on_destroy=False,
+            project=self.project_id,
+            opts=pulumi.resource.ResourceOptions(
+                depends_on=[self._svc_serviceusage],
+            ),
         )
 
     @cached_property
@@ -893,13 +923,21 @@ class GcpInfrastructure(CloudInfraBase):
 
     # region CONTAINER REGISTRY
 
-    def create_container_registry(self, name: str):
+    def create_container_registry(
+        self,
+        name: str,
+        cleanup_policies: list[gcp.artifactregistry.RepositoryCleanupPolicyArgs]
+        | None = None,
+        cleanup_policy_dry_run: bool | None = None,
+    ):
         return gcp.artifactregistry.Repository(
             self.get_pulumi_name('artifact-registry-' + name),
             repository_id=name,
             project=self.project_id,
             format='DOCKER',
             location=self.region,
+            cleanup_policies=cleanup_policies,
+            cleanup_policy_dry_run=cleanup_policy_dry_run,
         )
 
     def add_member_to_container_registry(
@@ -930,6 +968,24 @@ class GcpInfrastructure(CloudInfraBase):
 
     # region GCP SPECIFIC
 
+    def create_workload_identity_pool(
+        self,
+        pool_id: str,
+        display_name: str,
+        description: str,
+    ) -> gcp.iam.WorkloadIdentityPool:
+        return gcp.iam.WorkloadIdentityPool(
+            pool_id,
+            workload_identity_pool_id=pool_id,
+            display_name=display_name,
+            description=description,
+            project=self.project_id,
+            opts=pulumi.resource.ResourceOptions(depends_on=[self._svc_iam]),
+        )
+
+    def enable_logging_api(self) -> gcp.projects.Service:
+        return self._svc_logging
+
     def add_batch_agent_reporter_role(self, resource_key: str, account):
         gcp.projects.IAMMember(
             self.get_pulumi_name(resource_key),
@@ -958,6 +1014,30 @@ class GcpInfrastructure(CloudInfraBase):
             member=get_member_key(account),
             project=self.project_id,
             opts=pulumi.resource.ResourceOptions(depends_on=[self._svc_dataproc]),
+        )
+
+    def create_quota_preference(
+        self,
+        resource_key: str,
+        *,
+        service: str,
+        quota_id: str,
+        preferred_value: str,
+        dimensions: dict[str, str],
+        contact_email: str | None = None,
+    ) -> gcp.cloudquota.SQuotaPreference:
+        """Create a GCP Cloud Quotas preference in this dataset's project."""
+        return gcp.cloudquota.SQuotaPreference(
+            self.get_pulumi_name(resource_key),
+            parent=pulumi.Output.concat('projects/', self.project_id),
+            service=service,
+            quota_id=quota_id,
+            dimensions=dimensions,
+            contact_email=contact_email,
+            quota_config=gcp.cloudquota.SQuotaPreferenceQuotaConfigArgs(
+                preferred_value=preferred_value,
+            ),
+            opts=pulumi.resource.ResourceOptions(depends_on=[self._svc_cloudquotas]),
         )
 
     def create_dataproc_autoscaling_policy(
