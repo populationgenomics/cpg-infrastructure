@@ -57,10 +57,12 @@ _ACCESS_LEVELS_ALWAYS = ('full', 'standard')
 _ACCESS_LEVEL_TEST = 'test'
 
 # Head Job SA launches batch jobs; it does not need dataset access.
+# Note: These roles are added at _project level_, so it is very important
+# to not grant any roles that would allow the head job service account to
+# escalate its privileges.
 _HEAD_JOB_ROLES: tuple[str, ...] = (
     'roles/batch.jobsEditor',
     'roles/logging.viewer',
-    'roles/iam.workloadIdentityUser',
     # When seqera validates credentials, it does so with a cheap call to list the
     # buckets in a project. This role grants buckets.list and buckets.get, and doesn't
     # give any access to objects within buckets. Without it, seqera can't validate creds
