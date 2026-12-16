@@ -1233,7 +1233,6 @@ class CPGDatasetCloudInfrastructure:
                 membership=BucketMembership.READ,
             )
 
-
             dev_account = self.config.web_service.gcp.dev_server_machine_account
             if dev_account and self.dataset_config.enable_analysis_runner_dev:
                 self.infra.add_member_to_bucket(
