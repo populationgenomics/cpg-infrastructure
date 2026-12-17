@@ -1393,12 +1393,11 @@ class CPGDatasetCloudInfrastructure:
             and self.config.hail.gcp.git_credentials_secret_name
         ):
             for name, access_group in self.access_level_groups.items():
-                self.infra.add_secret_member(
-                    f'git-checkout-token-{name}-accessor',
-                    secret=self.config.hail.gcp.git_credentials_secret_name,
-                    project=self.config.hail.gcp.git_credentials_secret_project,
-                    member=access_group,
-                    membership=SecretMembership.ACCESSOR,
+                # IAM policies have a limit of 250 members, so add to group
+                # rather than attaching directly as a secret iam member
+                self.root.git_checkout_token_accessor_group.add_member(
+                    self.infra.get_pulumi_name(f'git-checkout-token-{name}-accessor'),
+                    access_group,
                 )
 
     def setup_hail_bucket_permissions(self):
