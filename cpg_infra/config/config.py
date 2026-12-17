@@ -215,8 +215,8 @@ class CPGInfrastructureConfig(ConfigModel):
             project: str
             cloud_run_instance_name: str
             server_machine_account: str
-            logger_machine_account: str
             container_registry_name: str
+            scheduled_job_machine_account: str
             dev_server_machine_account: str | None = None
 
         gcp: GCP

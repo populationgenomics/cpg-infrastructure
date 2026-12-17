@@ -1902,21 +1902,25 @@ class CPGDatasetCloudInfrastructure:
         ]
 
         if self.config.analysis_runner:
-            # allow the analysis-runner logging cloud function to update the sample-metadata project
-            # TODO: remove once the analysis-runner server logs to metamist directly ([SET-1320])
-            sm_access_levels.append(
-                SampleMetadataAccessorMembership(
-                    name='analysis-runner-logger',
-                    member=self.config.analysis_runner.gcp.logger_machine_account,
-                    permissions=METAMIST_PERMISSIONS,
-                ),
-            )
             # allow the analysis-runner to update the sample-metadata project
             sm_access_levels.append(
                 SampleMetadataAccessorMembership(
                     name='analysis-runner-server',
                     member=self.config.analysis_runner.gcp.server_machine_account,
                     permissions=METAMIST_PERMISSIONS,
+                ),
+            )
+            # allow the analysis-runner scheduled job to read and update the analysis-runner entries
+            sm_access_levels.append(
+                SampleMetadataAccessorMembership(
+                    name='analysis-runner-scheduled-job',
+                    member=self.config.analysis_runner.gcp.scheduled_job_machine_account,
+                    permissions=(
+                        SM_TEST_READ,
+                        SM_TEST_WRITE,
+                        SM_MAIN_READ,
+                        SM_MAIN_WRITE,
+                    ),
                 ),
             )
 
