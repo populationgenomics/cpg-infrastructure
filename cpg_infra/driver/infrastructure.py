@@ -977,6 +977,31 @@ class CPGInfrastructure:
         return grp
 
     @cached_property
+    def git_checkout_token_accessor_group(self):
+        # Create a group to store members who can access the hail github token
+        # previously members were added directly to the secret iam policy
+        # but there is a limit of 250 members which we hit. Groups have
+        # no such limit
+        grp = self.group_provider.create_group(
+            self.common_gcp_infra,
+            cache_members=False,
+            name='hail-git-checkout-token-accessors',
+        )
+
+        assert self.config.hail
+        assert self.config.hail.gcp
+
+        # Grant the accessor group the ability to read the token secret
+        self.common_gcp_infra.add_secret_member(
+            'hail-git-checkout-token-accessors',
+            secret=self.config.hail.gcp.git_credentials_secret_name,
+            project=self.config.hail.gcp.git_credentials_secret_project,
+            member=grp,
+            membership=SecretMembership.ACCESSOR,
+        )
+        return grp
+
+    @cached_property
     def gcp_metamist_invoker_group(self):
         return self.group_provider.create_group(
             self.common_gcp_infra,
