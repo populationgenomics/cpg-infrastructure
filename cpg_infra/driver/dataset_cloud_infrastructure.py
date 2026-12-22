@@ -2436,14 +2436,13 @@ class CPGDatasetCloudInfrastructure:
 
         # Grant analysis runner job SA permissions
         if self.should_setup_seqera:
-            self.infra.add_project_role(
+            self.infra.add_batch_jobs_editor_role(
                 'analysis-runner-on-demand-job-batch-jobsEditor',
-                member=self.config.analysis_runner.gcp.on_demand_job_machine_account,
-                role='roles/batch.jobsEditor',
+                self.config.analysis_runner.gcp.on_demand_job_machine_account,
             )
-            self.infra.add_project_role(
+            self.infra.add_member_to_dataproc_api(
                 'analysis-runner-on-demand-job-dataproc-editor',
-                member=self.config.analysis_runner.gcp.on_demand_job_machine_account,
+                self.config.analysis_runner.gcp.on_demand_job_machine_account,
                 role='roles/dataproc.editor',
             )
 
