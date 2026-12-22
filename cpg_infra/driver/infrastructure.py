@@ -734,6 +734,14 @@ class CPGInfrastructure:
             membership=SecretMembership.ACCESSOR,
         )
 
+        self.common_gcp_infra.add_secret_member(
+            'seqera-platform-config-on-demand-job-accessor',
+            secret=secret,
+            project=self.config.analysis_runner.gcp.project,
+            member=self.config.analysis_runner.gcp.on_demand_job_machine_account,
+            membership=SecretMembership.ACCESSOR,
+        )
+
     # dataset agnostic infrastructure
 
     def build_infrastructure_config_output(self) -> dict[str, pulumi.Output[str] | str]:

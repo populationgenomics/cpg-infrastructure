@@ -217,6 +217,7 @@ class CPGInfrastructureConfig(ConfigModel):
             server_machine_account: str
             container_registry_name: str
             scheduled_job_machine_account: str
+            on_demand_job_machine_account: str
             dev_server_machine_account: str | None = None
 
         gcp: GCP
