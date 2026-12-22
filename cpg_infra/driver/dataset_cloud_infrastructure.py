@@ -1922,6 +1922,14 @@ class CPGDatasetCloudInfrastructure:
                     ),
                 ),
             )
+            # allow the analysis-runner on-demand job to read the analysis-runner entries,
+            sm_access_levels.append(
+                SampleMetadataAccessorMembership(
+                    name='analysis-runner-on-demand-job',
+                    member=self.config.analysis_runner.gcp.on_demand_job_machine_account,
+                    permissions=(SM_TEST_READ, SM_MAIN_READ),
+                ),
+            )
 
         # extra custom SAs
         extra_sm_read_sas = self.dataset_config.sm_read_only_sas
@@ -2425,6 +2433,19 @@ class CPGDatasetCloudInfrastructure:
             service=self.config.analysis_runner.gcp.cloud_run_instance_name,  # ANALYSIS_RUNNER_CLOUD_RUN_INSTANCE_NAME,
             member=self.analysis_group,
         )
+
+        # Grant analysis runner job SA permissions
+        if self.should_setup_seqera:
+            self.infra.add_project_role(
+                'analysis-runner-on-demand-job-batch-jobsEditor',
+                member=self.config.analysis_runner.gcp.on_demand_job_machine_account,
+                role='roles/batch.jobsEditor',
+            )
+            self.infra.add_project_role(
+                'analysis-runner-on-demand-job-dataproc-editor',
+                member=self.config.analysis_runner.gcp.on_demand_job_machine_account,
+                role='roles/dataproc.editor',
+            )
 
     def setup_analysis_runner_config_access(self):
         keys = {'analysis-group': self.analysis_group, **self.access_level_groups}
