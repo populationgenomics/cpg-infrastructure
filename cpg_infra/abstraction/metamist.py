@@ -163,11 +163,13 @@ class MetamistProjectMembersProvider(pulumi.dynamic.ResourceProvider):
         read_members = props['read_members']
         write_members = props['write_members']
         contribute_members = props['contribute_members']
+        data_manager_members = props.get('data_manager_members') or []
 
         member_roles = [
             (read_members, 'reader'),
             (write_members, 'writer'),
             (contribute_members, 'contributor'),
+            (data_manager_members, 'data_manager'),
         ]
 
         project_member_dict: defaultdict[str, set[str]] = defaultdict(set)
@@ -194,7 +196,12 @@ class MetamistProjectMembersProvider(pulumi.dynamic.ResourceProvider):
     def diff(self, _id: str, _olds, _news) -> pulumi.dynamic.DiffResult:
         replaces = []
 
-        for k in 'read_members', 'write_members', 'contribute_members':
+        for k in (
+            'read_members',
+            'write_members',
+            'contribute_members',
+            'data_manager_members',
+        ):
             if _olds.get(k) != _news.get(k):
                 replaces.append(k)
 
@@ -222,6 +229,7 @@ class MetamistProjectMembers(pulumi.dynamic.Resource):
         read_members: list[str] | pulumi.Output[list[str]],
         write_members: list[str] | pulumi.Output[list[str]],
         contribute_members: list[str] | pulumi.Output[list[str]],
+        data_manager_members: list[str] | pulumi.Output[list[str]],
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
         args = {
@@ -229,5 +237,6 @@ class MetamistProjectMembers(pulumi.dynamic.Resource):
             'read_members': read_members,
             'write_members': write_members,
             'contribute_members': contribute_members,
+            'data_manager_members': data_manager_members,
         }
         super().__init__(MetamistProjectMembersProvider(), name, args, opts)
