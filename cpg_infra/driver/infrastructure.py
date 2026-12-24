@@ -476,16 +476,23 @@ class CPGInfrastructure:
                     continue
                 cloud_infra = dataset_infra.clouds[cloud_name]
 
-                sm_groups = cloud_infra.metamist_groups
-                if group_name not in sm_groups:
-                    pulumi.warn(
-                        f'{dataset_infra.dataset} :: metamist-group {group_name!r} '
-                        'not in sm-groups',
-                    )
-                    continue
-                cloud_members = self.group_provider.resolve_group_members(
-                    sm_groups[group_name],
-                )
+                # The data-manager group is per-dataset and lives on cloud_infra
+                # directly (as `data_manager_group`), rather than in the
+                # `sample-metadata-*` metamist_groups dict. Resolve it off the
+                # same attribute name as the metamist role.
+                if group_name == 'data_manager':
+                    group = cloud_infra.data_manager_group
+                else:
+                    sm_groups = cloud_infra.metamist_groups
+                    if group_name not in sm_groups:
+                        pulumi.warn(
+                            f'{dataset_infra.dataset} :: metamist-group '
+                            f'{group_name!r} not in sm-groups',
+                        )
+                        continue
+                    group = sm_groups[group_name]
+
+                cloud_members = self.group_provider.resolve_group_members(group)
                 members.extend(
                     cloud_infra.infra.member_id(member.cloud_id)
                     for member in cloud_members
@@ -497,12 +504,17 @@ class CPGInfrastructure:
             if not infra.dataset_config.enable_metamist_project:
                 continue
 
+            # data-manager members are shared between the main and test projects:
+            # the data_manager_group has access to all METAMIST_PERMISSIONS.
+            data_manager_members = prepare_group_members(infra, 'data_manager')
+
             MetamistProjectMembers(
                 f'{dataset}-metamist-members',
                 metamist_project_name=infra.metamist_project.project_name,
                 read_members=prepare_group_members(infra, SM_MAIN_READ),
                 contribute_members=prepare_group_members(infra, SM_MAIN_CONTRIBUTE),
                 write_members=prepare_group_members(infra, SM_MAIN_WRITE),
+                data_manager_members=data_manager_members,
             )
 
             if infra.dataset_config.setup_test:
@@ -512,6 +524,7 @@ class CPGInfrastructure:
                     read_members=prepare_group_members(infra, SM_TEST_READ),
                     contribute_members=prepare_group_members(infra, SM_TEST_CONTRIBUTE),
                     write_members=prepare_group_members(infra, SM_TEST_WRITE),
+                    data_manager_members=data_manager_members,
                 )
 
     def generate_dropbox_config(self):
